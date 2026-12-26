@@ -317,24 +317,6 @@ Full column list: `backend/accounts/models.py`, `problems/models.py`, `races/mod
 | Legal pages | Privacy Policy, Terms of Service | ikarouat |
 | Deployment | Docker Compose, nginx HTTPS, health checks, backups | abouknan |
 
-## Modules
-
-| Module | Type | Points | How it is implemented |
-|---|---|---|---|
-| Web — frameworks for frontend and backend | Major | 2 | React (frontend), Django (API and game server) |
-| Web — real-time features with WebSockets | Major | 2 | `/ws`: room state, live board and verdicts pushed to every client; heartbeat; grace period; reconnection replays the race |
-| Gaming — complete web-based game | Major | 2 | The race: rules and win/loss below |
-| Gaming — remote players | Major | 2 | Players on different computers; server clock with client offset (latency); 30 s grace period; reconnection |
-| Gaming — multiplayer (3+ players) | Major | 2 | Up to 8 players per room, same reveal time for all, one ranking |
-| DevOps — backend as microservices | Major | 2 | API (REST), game server (WebSocket), judge workers (Redis queue), generator (CLI); one job each; contracts in `backend/races/protocol.py` and `judge/worker/jobs.py` |
-| DevOps — log management with ELK | Major | 2 | Every service's logs go to Logstash (parsed, secrets removed) then Elasticsearch; Kibana dashboard; 7-day retention; nightly snapshots kept 30 days; logins required, no public Elasticsearch port. `infra/elk/` |
-| DevOps — monitoring with Prometheus and Grafana | Major | 2 | Metrics from the API, game server and judge and from Postgres and Redis (exporters); provisioned Grafana dashboard; 7 alert rules sent by Alertmanager; Grafana login over HTTPS. `infra/prometheus/`, `infra/grafana/` |
-| Module of choice — AI problem-generation pipeline | Major | 2 | See justification below |
-| Web — ORM | Minor | 1 | Django ORM for the API, game server, jobs and generator (`backend/*/models.py`) |
-| User Management — game statistics and match history | Minor | 1 | Wins, losses, Elo, leaderboard rank, topic levels, history with dates, results and opponents, achievements |
-| Gaming — spectator mode | Minor | 1 | "Watch" a room by code: live board, no Run/Submit |
-| Gaming — gamification | Minor | 1 | Achievements, leaderboard, topic levels 0–10, avatars as rewards; stored in the database; unlock notice and progress bars; rules on the Avatars page |
-| **Total** | | **22** | 14 required + at most 5 bonus points counted | |
 
 
 ### Rules of the game (win/loss condition)
