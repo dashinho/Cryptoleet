@@ -1,0 +1,78 @@
+# Alert rules. Each rule is a question Prometheus asks every 10 seconds ("expr"). When the
+# answer stays true for the time in "for", the alert FIRES and goes to Alertmanager. When
+# it becomes false again, the alert is RESOLVED. {{ $labels.job }} is replaced by the name.
+groups:
+  - name: cryptoleet
+    rules:
+      # A service doesn't answer Prometheus at all (stopped, crashed, or, for the judge,
+      # its sandbox self-check failed: it only serves metrics once the sandbox works).
+      - alert: ServiceDown
+        expr: up == 0
+        for: 30s
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $labels.job }} is down"
+          description: "Prometheus could not read {{ $labels.job }} ({{ $labels.instance }}) for 30 seconds."
+
+      # The exporter runs, but PostgreSQL itself doesn't answer it.
+      - alert: PostgresDown
+        expr: pg_up == 0
+        for: 30s
+        labels:
+          severity: critical
+        annotations:
+          summary: "PostgreSQL is down"
+          description: "The postgres exporter cannot connect to the database."
+
+      # Same for Redis (the judge queue).
+      - alert: RedisDown
+        expr: redis_up == 0
+        for: 30s
+        labels:
+          severity: critical
+        annotations:
+          summary: "Redis is down"
+          description: "The redis exporter cannot connect to Redis: no submission can be judged."
+
+      # More than 5% of API answers are server errors (5xx) over the last 5 minutes.
+      - alert: ApiHighErrorRate
+        expr: |
+          sum(rate(cryptoleet_http_requests_total{status_code=~"5.."}[5m]))
+            / sum(rate(cryptoleet_http_requests_total[5m])) > 0.05
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "API error rate above 5%"
+          description: "More than 5% of API requests failed with a 5xx error during the last 5 minutes."
+
+      # The slowest 5% of API requests take more than 1 second.
+      - alert: ApiSlowResponses
+        expr: |
+          histogram_quantile(0.95, sum by (le) (rate(cryptoleet_http_request_duration_seconds_bucket[5m]))) > 1
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "API is slow (95th percentile above 1 s)"
+          description: "5% of API requests took longer than 1 second for 5 minutes."
+
+      # Submissions wait in the race queue: the judge is too slow, stuck or stopped.
+      - alert: JudgeQueueBacklog
+        expr: max(redis_key_size{key="judge:queue:race"}) > 5
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Judge queue is backing up"
+          description: "More than 5 race jobs have been waiting in judge:queue:race for a minute."
+
+      # The judge returned "could not judge" for a job (sandbox or test-file problem).
+      - alert: JudgeErrors
+        expr: increase(cryptoleet_judge_jobs_total{result="error"}[5m]) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "The judge could not judge some jobs"
+          description: "At least one job ended with a judge error in the last 5 minutes. Check the judge logs in Kibana."

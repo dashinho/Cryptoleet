@@ -1,0 +1,18 @@
+{
+  "name": "@cryptoleet/e2e",
+  "private": true,
+  "description": "Browser end-to-end test: drives the whole site in headless Chrome. Not an npm workspace, so the site's image never installs it.",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "test": "node race.mjs",
+    "cleanup": "node cleanup.mjs",
+    "multiplayer": "node multiplayer.mjs"
+  },
+  "dependencies": {
+    "puppeteer-core": "^26.0.0",
+    "ws": "^8.23.2"
+  }
+}

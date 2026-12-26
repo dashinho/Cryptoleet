@@ -1,0 +1,11 @@
+{
+  "id": "6f1c2a4e-3b7d-4c8e-9a15-2d4e6f8a0b11",
+  "title": "Rising Days",
+  "tags": ["implementation"],
+  "estimatedDifficulty": 1000,
+  "difficultyNote": "One pass comparing each value with the previous one.",
+  "timeLimitMs": 2000,
+  "memoryLimitMb": 256,
+  "samples": ["5\n3 5 5 2 4\n", "1\n-7\n"],
+  "sizes": { "small": 10, "medium": 1000, "large": 20000 }
+}

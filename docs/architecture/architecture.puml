@@ -1,0 +1,120 @@
+@startuml architecture
+title Cryptoleet — architecture (December 2026)
+skinparam shadowing false
+skinparam defaultTextAlignment center
+skinparam roundCorner 6
+skinparam ArrowColor #555555
+skinparam ArrowFontSize 11
+skinparam nodesep 45
+skinparam ranksep 65
+skinparam rectangle {
+  BackgroundColor White
+  BorderColor #888888
+}
+skinparam rectangle<<django>> {
+  BackgroundColor #C8E6C9
+  BorderColor #5B9A5F
+}
+skinparam rectangle<<judge>> {
+  BackgroundColor #BBDEFB
+  BorderColor #4A7FB0
+}
+skinparam rectangle<<untrusted>> {
+  BackgroundColor #FFCDD2
+  BorderColor #C6575F
+}
+hide stereotype
+
+actor "Player" as player
+actor "Team member\n(reviewer)" as reviewer
+cloud "**LLM provider** (external)\nClaude or DeepSeek" as llm
+
+node "Player's browser" {
+  rectangle "**SPA client**\nReact · CodeMirror 6\nlobby · room · editor · live board\nprofile · Privacy Policy · Terms" as spa
+}
+
+frame "Docker host — everything starts with one docker compose up" {
+  rectangle "**Reverse proxy** (nginx)\nterminates HTTPS / WSS · serves the SPA\n/api → API service · /ws → game server" as proxy
+
+  rectangle "**Game server** (game)\nDjango Channels · uvicorn\nrooms · race state machine · server clock\nproblem selection · ranking · Elo" <<django>> as game
+  rectangle "**API service** (api)\nDjango REST Framework · gunicorn\nsign-up / log-in (email + password, argon2)\nprofiles · match history · leaderboard · avatars" <<django>> as api
+  rectangle "**Background jobs** (jobs)\nCelery\ndeletes expired sessions every hour" <<django>> as jobs
+  rectangle "**Problem generator** (generator)\noffline CLI · not needed to play\nLLM drafts → 6 validation gates → review" <<django>> as gen
+
+  node "Judge workers (judge)" {
+    rectangle "**Worker**\nPython · no database access\ncompares output outside the sandbox" <<judge>> as worker
+    rectangle "**Sandbox** (bubblewrap + prlimit)\nno network · CPU, memory, process limits\nread-only root · non-root · empty env" <<untrusted>> as sandbox
+  }
+
+  queue "**Redis**\ndatabase 0: judge:queue:race\njudge:queue:validation\njudge:results:game\njudge:results:generator:<id>\ndatabase 1: Celery" as redis
+  folder "**bank/** volume\ntest files .in / .out" as bank
+
+  database "PostgreSQL" {
+    rectangle "users · sessions" as t_users
+    rectangle "matches · match_players · submissions\nplayer_ratings · problem_ratings\nuser_achievements · user_avatars" as t_matches
+    rectangle "generation_batches · problems\nproblem_programs · test_cases" as t_problems
+  }
+
+  rectangle "**Logs and monitoring**\nLogstash → Elasticsearch → Kibana\nPrometheus → Grafana · Alertmanager" as monitoring
+}
+
+player --> spa
+spa --> proxy : HTTPS pages + /api\nWSS /ws
+proxy --> game : /ws (WebSocket)
+proxy --> api : /api (HTTP)
+reviewer --> gen : review · approve · reject
+gen --> llm : HTTPS\ntopic + difficulty\n+ variation number only
+
+game --> redis : RPUSH race job\nBLPOP verdicts
+gen --> redis : RPUSH validation job\nBLPOP results
+worker --> redis : BLPOP (race jobs first)\nRPUSH results
+jobs --> redis : Celery tasks
+worker --> sandbox : compile + run\nstdin in / stdout out
+
+worker ..> bank : reads (read-only)
+game ..> bank : reads samples
+gen --> bank : writes tests\nfrozen after the 6 gates
+
+api --> t_users : writes
+jobs --> t_users : deletes\nexpired sessions
+game ..> t_users : reads\n(session check)
+game --> t_matches : writes (only writer)
+api ..> t_matches : reads\n(history, leaderboard)
+game ..> t_problems : reads
+api ..> t_problems : reads
+gen --> t_problems : writes
+
+t_matches -[hidden]-> monitoring
+
+note top of game
+  **Submit**
+  1. stamp server receive time
+  2. store submission (pending)
+  3. push job to the race queue
+  4. verdict arrives on the results list
+  5. broadcast progress / solved
+  Ranking uses the receive time,
+  never the judge's finish time.
+end note
+
+note bottom of sandbox
+  The only place untrusted code runs:
+  player code **and** LLM-written programs.
+  Expected outputs never enter it.
+end note
+
+note bottom of monitoring
+  Logs: api, game, judge, proxy.
+  Metrics: api, game, judge, PostgreSQL, Redis.
+  Grafana and Kibana open through the proxy.
+  The game works without them.
+end note
+
+legend right
+|<#C8E6C9> | backend/ — one Django image, separate containers |
+|<#BBDEFB> | judge/ — its own Python image, no Django |
+|<#FFCDD2> | runs untrusted code |
+| ——> | writes / sends |
+| - - > | reads only |
+endlegend
+@enduml

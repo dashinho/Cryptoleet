@@ -1,0 +1,15 @@
+# Alertmanager: receives firing alerts from Prometheus, groups them, and delivers them.
+# Here it delivers to Logstash, so every alert (and its end) is stored with the logs and
+# visible in Kibana ("Alerts" search). Grafana also shows the alerts that are active now.
+route:
+  receiver: logstash
+  group_by: [alertname]     # one notification per kind of alert
+  group_wait: 10s           # wait 10 s to group alerts that start together
+  group_interval: 1m        # at most one update per group per minute
+  repeat_interval: 4h       # remind every 4 hours while still firing
+
+receivers:
+  - name: logstash
+    webhook_configs:
+      - url: http://logstash:8080/   # Logstash "http" input (infra/elk/logstash/pipeline)
+        send_resolved: true          # also say when the problem is over

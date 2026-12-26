@@ -1,0 +1,36 @@
+# Prometheus: every 10 seconds, read the /metrics page of each target below and store the
+# numbers. Prometheus is not published outside Docker: Grafana reads it from the inside.
+global:
+  scrape_interval: 10s       # how often to read every target
+  evaluation_interval: 10s   # how often to check the alert rules
+
+# The alert rules (conditions that mean "something is wrong").
+rule_files:
+  - /etc/prometheus/alert-rules.yml
+
+# Where to send alerts that fire. Alertmanager groups them and delivers them.
+alerting:
+  alertmanagers:
+    - static_configs:
+        - targets: ["alertmanager:9093"]
+
+# What to read. "job" is the name that appears in Grafana and in the alerts.
+scrape_configs:
+  - job_name: api                # REST API: requests, errors, response times, process stats
+    static_configs:
+      - targets: ["api:3000"]
+  - job_name: game               # game server: WebSockets, rooms, submissions, races
+    static_configs:
+      - targets: ["game:8080"]
+  - job_name: judge              # judge worker: jobs, verdicts, time per job
+    static_configs:
+      - targets: ["judge:9100"]
+  - job_name: postgres           # exporter that turns PostgreSQL statistics into metrics
+    static_configs:
+      - targets: ["postgres-exporter:9187"]
+  - job_name: redis              # exporter for Redis: memory, clients, judge queue lengths
+    static_configs:
+      - targets: ["redis-exporter:9121"]
+  - job_name: prometheus         # Prometheus watches itself too
+    static_configs:
+      - targets: ["localhost:9090"]

@@ -1,0 +1,20 @@
+# Data sources Grafana creates by itself at start (no clicking needed after a clean install).
+apiVersion: 1
+datasources:
+  # Where the numbers come from.
+  - name: Prometheus
+    uid: prometheus
+    type: prometheus
+    url: http://prometheus:9090      # inside the Docker network only
+    access: proxy                    # Grafana's server asks Prometheus, never the browser
+    isDefault: true
+    editable: false
+  # Where the alerts are: Grafana's Alerting page shows those that fire now.
+  - name: Alertmanager
+    uid: alertmanager
+    type: alertmanager
+    url: http://alertmanager:9093
+    access: proxy
+    editable: false
+    jsonData:
+      implementation: prometheus

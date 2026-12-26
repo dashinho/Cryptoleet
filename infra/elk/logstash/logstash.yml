@@ -1,0 +1,12 @@
+# Logstash settings (mounted over the image's default logstash.yml).
+
+# The monitoring API on port 9600 answers the health check. Only the Docker network can
+# reach it: docker-compose.yml doesn't publish it.
+api.http.host: "0.0.0.0"
+
+# Keep field names short and simple (no "Elastic Common Schema" renaming). Our own pipeline
+# decides every field name; see pipeline/logstash.conf.
+pipeline.ecs_compatibility: disabled
+
+# Don't send Logstash's own statistics to Elasticsearch: we don't need them.
+xpack.monitoring.enabled: false

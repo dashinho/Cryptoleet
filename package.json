@@ -1,0 +1,21 @@
+{
+  "name": "cryptoleet",
+  "private": true,
+  "type": "module",
+  "description": "Cryptoleet: npm workspace of the frontend. The backend, judge and generator are Python (backend/, judge/).",
+  "workspaces": [
+    "frontend"
+  ],
+  "scripts": {
+    "build": "npm run build -w frontend",
+    "typecheck": "npm run typecheck -w frontend",
+    "test": "npm test -w frontend"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "devDependencies": {
+    "@types/node": "^22.19.1",
+    "typescript": "^7.0.2"
+  }
+}

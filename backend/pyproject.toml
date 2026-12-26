@@ -1,0 +1,38 @@
+[project]
+name = "cryptoleet-backend"
+version = "0.1.0"
+description = "Cryptoleet backend: REST API, game server and background jobs (Django)."
+requires-python = ">=3.13,<3.14"
+dependencies = [
+  "anthropic>=2.25.0",
+  "argon2-cffi>=23",
+  "celery>=5.4,<6",
+  "channels>=4.2,<5",
+  "django>=5.2,<5.3",
+  "djangorestframework>=3.16,<4",
+  "gunicorn>=23",
+  "httpx2>=2.18.2",
+  "packaging>=24", # kombu needs it for Redis but does not declare it
+  "prometheus-client>=0.21",
+  "psycopg[binary]>=3.2,<4",
+  "pydantic>=2.14.4",
+  "pyjwt>=2.10",
+  "redis>=5",
+  "uvicorn>=0.34",
+  "websockets>=14",
+]
+
+[tool.uv]
+package = false
+
+[dependency-groups]
+dev = [
+    "pytest>=8",
+    "pytest-django>=4.9",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["generator/tests"]
+pythonpath = ["."]
+DJANGO_SETTINGS_MODULE = "generator.settings"
+addopts = "--strict-markers --tb=short"

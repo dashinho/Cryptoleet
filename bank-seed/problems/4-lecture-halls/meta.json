@@ -1,0 +1,11 @@
+{
+  "id": "1d7a6b94-58c3-4e2f-a0d1-9b8c7e6f5a44",
+  "title": "Lecture Halls",
+  "tags": ["sorting", "sweep line"],
+  "estimatedDifficulty": 1600,
+  "difficultyNote": "Classic interval partitioning: sort the 2n events (ends before starts at equal times) and track the running count.",
+  "timeLimitMs": 2000,
+  "memoryLimitMb": 256,
+  "samples": ["3\n1 4\n2 5\n4 6\n", "4\n0 10\n10 20\n5 15\n15 25\n"],
+  "sizes": { "small": 30, "medium": 2000, "large": 50000 }
+}

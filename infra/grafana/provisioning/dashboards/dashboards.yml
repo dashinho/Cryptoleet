@@ -1,0 +1,9 @@
+# Load every dashboard JSON file from /var/lib/grafana/dashboards (infra/grafana/dashboards).
+apiVersion: 1
+providers:
+  - name: cryptoleet
+    folder: Cryptoleet
+    type: file
+    allowUiUpdates: false           # the files are the source of truth
+    options:
+      path: /var/lib/grafana/dashboards

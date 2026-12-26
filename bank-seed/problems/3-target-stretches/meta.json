@@ -1,0 +1,11 @@
+{
+  "id": "c4e97f13-0a2b-4d5c-8e6f-7a1b3c5d9e33",
+  "title": "Target Stretches",
+  "tags": ["prefix sums", "hashing"],
+  "estimatedDifficulty": 1500,
+  "difficultyNote": "Needs prefix sums with a hash map of counts to beat the quadratic scan; values can be negative, so two pointers fail.",
+  "timeLimitMs": 2000,
+  "memoryLimitMb": 256,
+  "samples": ["5 3\n1 2 1 2 1\n", "4 0\n1 -1 1 -1\n"],
+  "sizes": { "small": 40, "medium": 2000, "large": 100000 }
+}

@@ -1,0 +1,479 @@
+# Cryptoleet: the whole site starts with `docker compose up --build` (after `cp .env.example .env`).
+# The problem generator is a tool, not a service: `docker compose run --rm generator <command>`.
+name: cryptoleet
+
+# The backend (backend/): one image, used by migrate, seed-bank, api, game, jobs and generator.
+x-django-build: &django-build
+  context: backend
+
+x-database-url: &database-url postgres://${POSTGRES_USER:-cryptoleet}:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@db:5432/${POSTGRES_DB:-cryptoleet}
+
+# Settings every Django process needs.
+x-django-env: &django-env
+  DATABASE_URL: *database-url
+  JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET in .env (openssl rand -hex 32)}
+
+# Every service keeps at most 3 log files of 10 MB. Without a limit Docker keeps logs
+# forever; the API's request logs contain IP addresses (see the Privacy Policy).
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+# The four services whose logs go to ELK (api, game, judge, proxy). Docker's "gelf" driver
+# sends every line they print, over UDP, to Logstash's port on this machine (127.0.0.1). UDP
+# never blocks: if Logstash is down, the app keeps running and those lines are only kept
+# locally. Docker also keeps a local copy ("dual logging", the cache-* options), so
+# `docker compose logs` still works, limited to 3 files of 10 MB like everywhere else.
+x-logging-elk: &logging-elk
+  driver: gelf
+  options:
+    gelf-address: "udp://127.0.0.1:12201"
+    labels: "com.docker.compose.service"   # adds the service name (api, game...) to every line
+    cache-max-size: "10m"
+    cache-max-file: "3"
+
+# Passwords of the monitoring tools, all set in .env (compose refuses to start without them).
+x-elastic-password: &elastic-password ${ELASTIC_PASSWORD:?set ELASTIC_PASSWORD in .env}
+x-kibana-system-password: &kibana-system-password ${KIBANA_SYSTEM_PASSWORD:?set KIBANA_SYSTEM_PASSWORD in .env}
+x-logstash-writer-password: &logstash-writer-password ${LOGSTASH_WRITER_PASSWORD:?set LOGSTASH_WRITER_PASSWORD in .env}
+
+x-healthcheck-http: &healthcheck-http
+  interval: 5s
+  timeout: 3s
+  retries: 20
+
+services:
+  db:
+    logging: *logging
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-cryptoleet}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: ${POSTGRES_DB:-cryptoleet}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -p 5432 -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+      start_period: 5s
+    restart: unless-stopped
+
+  # Judge queue, and Celery's queue in database 1. Nothing in it needs to survive a restart: the game server aborts
+  # open races when it restarts.
+  redis:
+    logging: *logging
+    image: redis:7-alpine
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+    restart: unless-stopped
+
+  # Creates or updates the tables and the reference data, then exits. A database made by the
+  # TypeScript services is checked and kept as it is.
+  migrate:
+    logging: *logging
+    build: *django-build
+    command: ["python", "manage.py", "setup_database"]
+    environment: *django-env
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: "no"
+
+  # Loads the hand-written starter problems (bank-seed/starter-bank.json) so a fresh
+  # install can race without an API key, then exits. Safe on every start: problems
+  # already in the database keep their status (a retired one stays retired).
+  seed-bank:
+    logging: *logging
+    build: *django-build
+    entrypoint: ["python", "-m", "generator"]
+    command: ["import-bank", "/seed/starter-bank.json"]
+    environment:
+      DATABASE_URL: *database-url
+      BANK_DIR: /bank
+    volumes:
+      - bank:/bank
+      - ./bank-seed:/seed:ro
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    restart: "no"
+
+  # REST API: Django REST Framework under gunicorn.
+  api:
+    logging: *logging-elk
+    build: *django-build
+    command: ["sh", "start-api.sh"]
+    environment:
+      <<: *django-env
+      PORT: "3000"
+      ALLOWED_ORIGINS: ${PUBLIC_ORIGIN:-https://localhost:8443}
+      COOKIE_SECURE: "true"
+      TRUST_PROXY: "true"
+      RATE_LIMIT_MAX: ${RATE_LIMIT_MAX:-100}
+      AUTH_RATE_LIMIT_MAX: ${AUTH_RATE_LIMIT_MAX:-10}
+    healthcheck:
+      <<: *healthcheck-http
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:3000/api/health', timeout=2)"]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
+  # WebSocket game server: Django Channels under uvicorn. Never run two: rooms live in its memory.
+  game:
+    logging: *logging-elk
+    build: *django-build
+    command: ["sh", "start-game.sh"]
+    environment:
+      <<: *django-env
+      REDIS_URL: redis://redis:6379
+      BANK_DIR: /bank
+      ALLOWED_ORIGINS: ${PUBLIC_ORIGIN:-https://localhost:8443}
+      LANGUAGES: ${LANGUAGES:-python3,cpp17}
+    volumes:
+      - bank:/bank:ro
+    healthcheck:
+      <<: *healthcheck-http
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8080/health', timeout=2)"]
+    depends_on:
+      seed-bank:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+
+  # Periodic work (Celery): deletes expired sessions every hour. The site runs without it.
+  jobs:
+    logging: *logging
+    build: *django-build
+    command: ["sh", "start-jobs.sh"]
+    environment:
+      <<: *django-env
+      CELERY_BROKER_URL: redis://redis:6379/1   # database 1: the judge's queues are in database 0
+    mem_limit: 256m
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+
+  # Runs untrusted code (players' and LLM-written) inside bubblewrap sandboxes.
+  # bubblewrap needs unprivileged user namespaces, which Docker's default seccomp and
+  # AppArmor profiles block; see judge/README.md.
+  judge:
+    logging: *logging-elk
+    build: judge
+    environment:
+      REDIS_URL: redis://redis:6379
+      BANK_DIR: /bank
+      JUDGE_CONCURRENCY: ${JUDGE_CONCURRENCY:-2}
+      METRICS_PORT: "9100"          # /metrics for Prometheus, inside the Docker network only
+    volumes:
+      - bank:/bank:ro
+    # Not privileged and no capabilities: bubblewrap only needs user namespaces.
+    # On Ubuntu 23.10+ hosts also set kernel.apparmor_restrict_unprivileged_userns=0
+    # (the worker refuses to start, with a clear message, if the sandbox can't be created).
+    # systempaths=unconfined: bwrap --disable-userns writes user.max_user_namespaces inside
+    # the sandbox's own user namespace, and Docker mounts /proc/sys read-only. The worker
+    # runs as an unprivileged user with no capabilities and can't gain any
+    # (no-new-privileges), so it can't change host settings through the unmasked /proc.
+    # A tiny init process (tini) as PID 1: it reaps the sandbox processes that bubblewrap
+    # leaves behind. Without it they stay as zombies and use up the process limit.
+    init: true
+    security_opt:
+      - seccomp=unconfined
+      - apparmor=unconfined
+      - systempaths=unconfined
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    pids_limit: 512
+    mem_limit: 4g
+    # No database: the judge never needs one.
+    depends_on:
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+
+  # The problem generator, a command-line tool: docker compose run --rm generator <command>
+  generator:
+    logging: *logging
+    profiles: ["tools"]
+    build: *django-build
+    entrypoint: ["python", "-m", "generator"]
+    environment:
+      DATABASE_URL: *database-url
+      REDIS_URL: redis://redis:6379
+      BANK_DIR: /bank
+      LLM_PROVIDER: ${LLM_PROVIDER:-}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      ANTHROPIC_MODEL: ${ANTHROPIC_MODEL:-}
+      DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
+      DEEPSEEK_MODEL: ${DEEPSEEK_MODEL:-}
+    volumes:
+      - bank:/bank
+      - ./bank-export:/export
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+
+  # Self-signed certificate for local HTTPS, created once into the certs volume.
+  certs:
+    logging: *logging
+    image: alpine:3.20
+    command: ["sh", "-c", "[ -f /certs/server.crt ] || (apk add --no-cache openssl >/dev/null && openssl req -x509 -newkey rsa:2048 -nodes -days 365 -subj /CN=localhost -addext subjectAltName=DNS:localhost -keyout /certs/server.key -out /certs/server.crt)"]
+    volumes:
+      - certs:/certs
+    restart: "no"
+
+  # nginx: HTTPS, the SPA (built from frontend/ inside the image), /api and /ws, and the
+  # HTTPS entrances of Grafana and Kibana (published on 127.0.0.1 only: this machine).
+  proxy:
+    logging: *logging-elk
+    build:
+      context: .
+      dockerfile: infra/proxy/Dockerfile
+    ports:
+      - "${HTTPS_PORT:-8443}:443"
+      - "${HTTP_PORT:-8080}:80"
+      - "${MONITORING_BIND:-127.0.0.1}:${GRAFANA_PORT:-3001}:3001"
+      - "${MONITORING_BIND:-127.0.0.1}:${KIBANA_PORT:-5601}:5601"
+    environment:
+      HTTPS_PORT: ${HTTPS_PORT:-8443}
+    volumes:
+      - certs:/etc/nginx/certs:ro
+    depends_on:
+      certs:
+        condition: service_completed_successfully
+      api:
+        condition: service_healthy
+      game:
+        condition: service_healthy
+    restart: unless-stopped
+
+  # Log management: Elasticsearch, Logstash, Kibana (ELK). Files: infra/elk/.
+  # None of the game's services depend on these: if ELK is slow or down, the game still works.
+
+  # Stores and indexes the logs. Security on: every request needs a user and password.
+  # Not published: only containers on the Docker network can reach port 9200.
+  elasticsearch:
+    logging: *logging
+    image: docker.elastic.co/elasticsearch/elasticsearch:8.19.8
+    environment:
+      discovery.type: single-node                 # one server, no cluster
+      ELASTIC_PASSWORD: *elastic-password         # password of the "elastic" admin user
+      xpack.security.enabled: "true"              # users, passwords and roles
+      xpack.security.http.ssl.enabled: "false"    # plain HTTP inside the Docker network only
+      xpack.security.transport.ssl.enabled: "false"
+      xpack.ml.enabled: "false"                   # machine learning: not used, saves memory
+      ingest.geoip.downloader.enabled: "false"    # no downloads from the internet
+      path.repo: /usr/share/elasticsearch/archive # where snapshots (the log archive) may be written
+      # Don't stop writing when the disk is almost full (shared 42 machines often are);
+      # retention and archive limits keep the logs small instead.
+      cluster.routing.allocation.disk.threshold_enabled: "false"
+      ES_JAVA_OPTS: -Xms512m -Xmx512m             # Java memory: 512 MB
+    volumes:
+      - esdata:/usr/share/elasticsearch/data
+      - log-archive:/usr/share/elasticsearch/archive
+    mem_limit: 1536m
+    healthcheck:
+      test: ["CMD-SHELL", "curl -s -u elastic:$${ELASTIC_PASSWORD} http://localhost:9200/_cluster/health | grep -qE '\"status\":\"(green|yellow)\"'"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+    restart: unless-stopped
+
+  # One-shot: users and roles, retention policy, index template, archive. Then exits.
+  elk-setup:
+    logging: *logging
+    image: docker.elastic.co/elasticsearch/elasticsearch:8.19.8   # only for its curl and sh
+    user: "0"                                                    # to give the archive volume to Elasticsearch
+    entrypoint: ["sh", "/elk/setup/elasticsearch-setup.sh"]
+    environment:
+      ELASTIC_PASSWORD: *elastic-password
+      KIBANA_SYSTEM_PASSWORD: *kibana-system-password
+      LOGSTASH_WRITER_PASSWORD: *logstash-writer-password
+    volumes:
+      - ./infra/elk:/elk:ro
+      - log-archive:/archive
+    depends_on:
+      elasticsearch:
+        condition: service_healthy
+    restart: "no"
+
+  # Receives logs (GELF over UDP from Docker, alerts over HTTP from Alertmanager), cleans
+  # them and writes them to Elasticsearch as the write-only user "logstash_writer".
+  logstash:
+    logging: *logging
+    image: docker.elastic.co/logstash/logstash:8.19.8
+    environment:
+      LOGSTASH_WRITER_PASSWORD: *logstash-writer-password
+      LS_JAVA_OPTS: -Xms256m -Xmx256m
+    volumes:
+      - ./infra/elk/logstash/logstash.yml:/usr/share/logstash/config/logstash.yml:ro
+      - ./infra/elk/logstash/pipeline:/usr/share/logstash/pipeline:ro
+    ports:
+      # Only the Docker engine of this machine sends here. Not reachable from the network.
+      - "127.0.0.1:12201:12201/udp"
+    mem_limit: 1g
+    healthcheck:
+      test: ["CMD-SHELL", "curl -s http://localhost:9600/ | grep -q '\"status\":\"green\"'"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+    depends_on:
+      elk-setup:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
+  # Web interface for the logs. Reached through nginx: https://localhost:5601 (login: elastic).
+  kibana:
+    logging: *logging
+    image: docker.elastic.co/kibana/kibana:8.19.8
+    environment:
+      ELASTICSEARCH_HOSTS: http://elasticsearch:9200
+      ELASTICSEARCH_USERNAME: kibana_system          # Kibana's own technical user
+      ELASTICSEARCH_PASSWORD: *kibana-system-password
+      SERVER_PUBLICBASEURL: https://localhost:${KIBANA_PORT:-5601}
+      XPACK_SECURITY_SECURECOOKIES: "true"           # the login cookie only travels over HTTPS
+      TELEMETRY_OPTIN: "false"
+      NEWSFEED_ENABLED: "false"
+      NODE_OPTIONS: --max-old-space-size=800
+    mem_limit: 1280m
+    healthcheck:
+      test: ["CMD-SHELL", "curl -s -o /dev/null -w '%{http_code}' http://localhost:5601/api/status | grep -qE '200|401'"]
+      interval: 10s
+      timeout: 5s
+      retries: 40
+    depends_on:
+      elk-setup:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
+  # One-shot: imports the data view, searches, charts and dashboard into Kibana. Then exits.
+  kibana-setup:
+    logging: *logging
+    image: docker.elastic.co/elasticsearch/elasticsearch:8.19.8   # only for its curl and sh
+    entrypoint: ["sh", "/elk/setup/kibana-setup.sh"]
+    environment:
+      ELASTIC_PASSWORD: *elastic-password
+    volumes:
+      - ./infra/elk:/elk:ro
+    depends_on:
+      kibana:
+        condition: service_healthy
+    restart: "no"
+
+  # Monitoring: Prometheus, Alertmanager, Grafana and two exporters.
+  # Files: infra/prometheus/, infra/grafana/. Nothing here is published except Grafana,
+  # through nginx (https://localhost:3001).
+
+  # Reads /metrics from every service every 10 s, stores the numbers 15 days (max 1 GB),
+  # and checks the alert rules.
+  prometheus:
+    logging: *logging
+    image: prom/prometheus:v3.7.0
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=15d
+      - --storage.tsdb.retention.size=1GB
+    volumes:
+      - ./infra/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./infra/prometheus/alert-rules.yml:/etc/prometheus/alert-rules.yml:ro
+      - prometheus-data:/prometheus
+    mem_limit: 512m
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://localhost:9090/-/healthy"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  # Receives firing alerts from Prometheus and delivers them (to Logstash: see alertmanager.yml).
+  alertmanager:
+    logging: *logging
+    image: prom/alertmanager:v0.28.1
+    command:
+      - --config.file=/etc/alertmanager/alertmanager.yml
+      - --storage.path=/alertmanager
+    volumes:
+      - ./infra/prometheus/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
+    mem_limit: 128m
+    restart: unless-stopped
+
+  # Dashboards. Reached through nginx: https://localhost:3001 (login: admin).
+  grafana:
+    logging: *logging
+    image: grafana/grafana:12.2.0
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?set GRAFANA_ADMIN_PASSWORD in .env}
+      GF_SERVER_ROOT_URL: https://localhost:${GRAFANA_PORT:-3001}/
+      GF_SECURITY_COOKIE_SECURE: "true"        # the login cookie only travels over HTTPS
+      GF_USERS_ALLOW_SIGN_UP: "false"          # nobody can create an account
+      GF_AUTH_ANONYMOUS_ENABLED: "false"       # no access without logging in
+      GF_SECURITY_DISABLE_GRAVATAR: "true"     # no requests to outside image services
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_NEWS_NEWS_FEED_ENABLED: "false"
+    volumes:
+      - ./infra/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./infra/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana-data:/var/lib/grafana
+    mem_limit: 384m
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://localhost:3000/api/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    depends_on:
+      - prometheus
+    restart: unless-stopped
+
+  # Exporter: connects to PostgreSQL and turns its statistics into metrics (pg_up, connections...).
+  postgres-exporter:
+    logging: *logging
+    image: prometheuscommunity/postgres-exporter:v0.17.1
+    environment:
+      DATA_SOURCE_URI: db:5432/${POSTGRES_DB:-cryptoleet}?sslmode=disable
+      DATA_SOURCE_USER: ${POSTGRES_USER:-cryptoleet}
+      DATA_SOURCE_PASS: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+    mem_limit: 64m
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: unless-stopped
+
+  # Exporter for Redis: up/down, memory, clients, and the length of the two judge queues.
+  redis-exporter:
+    logging: *logging
+    image: oliver006/redis_exporter:v1.77.0
+    environment:
+      REDIS_ADDR: redis://redis:6379
+      REDIS_EXPORTER_CHECK_SINGLE_KEYS: judge:queue:race,judge:queue:validation
+    mem_limit: 64m
+    depends_on:
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+
+volumes:
+  pgdata:
+  bank:
+  certs:
+  esdata:           # Elasticsearch: the log indices (7 days)
+  log-archive:      # Elasticsearch snapshots: the log archive (30 days)
+  prometheus-data:  # Prometheus: the metrics (15 days, 1 GB at most)
+  grafana-data:     # Grafana: users, sessions, preferences

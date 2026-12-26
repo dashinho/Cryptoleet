@@ -1,0 +1,11 @@
+{
+  "id": "a83d5b20-7e41-4f6a-b2c9-58e0d1f3a722",
+  "title": "Bracket Repair",
+  "tags": ["strings", "greedy"],
+  "estimatedDifficulty": 1200,
+  "difficultyNote": "Greedy scan with a depth counter; the insight is counting unmatched closers separately.",
+  "timeLimitMs": 2000,
+  "memoryLimitMb": 256,
+  "samples": ["())(\n", "(()())\n", ")))\n"],
+  "sizes": { "small": 12, "medium": 2000, "large": 100000 }
+}

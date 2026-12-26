@@ -1,0 +1,142 @@
+# Reverse proxy (nginx). The official image runs envsubst on *.template files, so
+# ${HTTPS_PORT} is filled in at start; nginx variables like $host are left alone.
+
+map $http_upgrade $connection_upgrade {
+    default upgrade;
+    ''      close;
+}
+
+# Docker's internal DNS server. A container gets a new IP address when it restarts. With a
+# plain "proxy_pass http://api:3000" nginx looks the name up once at start and keeps the
+# old address forever, so every request would fail with 502 after an API or game-server
+# restart. Putting the address in a variable (see $api_upstream below) makes nginx ask
+# this resolver again, at most every 10 seconds.
+resolver 127.0.0.11 valid=10s ipv6=off;
+
+# Access logs as one JSON object per line, so Logstash can read every field without guessing
+# (infra/elk/logstash/pipeline/logstash.conf). $uri is the path WITHOUT the query string, so
+# nothing secret that a URL might carry ends up in the logs. escape=json makes any value safe.
+log_format json escape=json '{"time":"$time_iso8601","remote_addr":"$remote_addr","method":"$request_method",'
+                            '"path":"$uri","status":$status,"bytes":$body_bytes_sent,"duration":$request_time,'
+                            '"server_port":"$server_port","user_agent":"$http_user_agent"}';
+
+# Plain HTTP only redirects: every connection to the app uses HTTPS / WSS.
+server {
+    listen 80;
+    access_log /var/log/nginx/access.log json;
+    return 301 https://$host:${HTTPS_PORT}$request_uri;
+}
+
+server {
+    listen 443 ssl;
+    http2 on;
+
+    ssl_certificate     /etc/nginx/certs/server.crt;
+    ssl_certificate_key /etc/nginx/certs/server.key;
+    ssl_protocols       TLSv1.2 TLSv1.3;
+    access_log /var/log/nginx/access.log json;
+
+    add_header Strict-Transport-Security "max-age=31536000" always;
+    add_header X-Content-Type-Options "nosniff" always;
+    add_header X-Frame-Options "DENY" always;
+    add_header Referrer-Policy "same-origin" always;
+    add_header Content-Security-Policy "default-src 'self'; connect-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; font-src 'self'; frame-ancestors 'none'; base-uri 'self'" always;
+
+    # Largest request is a Submit: 64 KB of code, JSON-escaped.
+    client_max_body_size 256k;
+
+    location /api/ {
+        set $api_upstream http://api:3000;
+        proxy_pass $api_upstream;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $remote_addr; # never trust a client-sent value: rate limits use it
+        proxy_set_header X-Forwarded-Proto https;
+    }
+
+    location = /ws {
+        set $game_upstream http://game:8080;
+        proxy_pass $game_upstream;
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $connection_upgrade;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $remote_addr; # never trust a client-sent value: rate limits use it
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_read_timeout 1h;
+        proxy_send_timeout 1h;
+    }
+
+    # The SPA (frontend/dist, copied into the image): unknown paths fall back to index.html.
+    root /usr/share/nginx/html;
+
+    # Built assets have content hashes in their names: cache them for a long time.
+    location /assets/ {
+        expires 1y;
+        add_header Cache-Control "public, immutable" always;
+        add_header Strict-Transport-Security "max-age=31536000" always;
+        add_header X-Content-Type-Options "nosniff" always;
+        try_files $uri =404;
+    }
+
+    location / {
+        add_header Cache-Control "no-cache" always;
+        add_header Strict-Transport-Security "max-age=31536000" always;
+        add_header X-Content-Type-Options "nosniff" always;
+        add_header X-Frame-Options "DENY" always;
+        add_header Referrer-Policy "same-origin" always;
+        add_header Content-Security-Policy "default-src 'self'; connect-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; font-src 'self'; frame-ancestors 'none'; base-uri 'self'" always;
+        try_files $uri $uri/ /index.html;
+    }
+}
+
+# Monitoring tools. Each one gets its own HTTPS port, so it is a different "origin" from the
+# game for the browser: a bug in Grafana or Kibana can't use a player's game session.
+# docker-compose.yml publishes these two ports on 127.0.0.1 only (this machine). Both tools
+# ask for a user name and password themselves.
+
+# Grafana (dashboards and alerts): https://localhost:3001
+server {
+    listen 3001 ssl;
+    ssl_certificate     /etc/nginx/certs/server.crt;
+    ssl_certificate_key /etc/nginx/certs/server.key;
+    ssl_protocols       TLSv1.2 TLSv1.3;
+    access_log /var/log/nginx/access.log json;
+    add_header Strict-Transport-Security "max-age=31536000" always;
+    add_header X-Content-Type-Options "nosniff" always;
+
+    location / {
+        set $grafana_upstream http://grafana:3000;
+        proxy_pass $grafana_upstream;
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Forwarded-Proto https;
+        # Grafana Live (dashboard updates) uses a WebSocket.
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $connection_upgrade;
+    }
+}
+
+# Kibana (search and dashboards for the logs): https://localhost:5601
+server {
+    listen 5601 ssl;
+    ssl_certificate     /etc/nginx/certs/server.crt;
+    ssl_certificate_key /etc/nginx/certs/server.key;
+    ssl_protocols       TLSv1.2 TLSv1.3;
+    access_log /var/log/nginx/access.log json;
+    add_header Strict-Transport-Security "max-age=31536000" always;
+    add_header X-Content-Type-Options "nosniff" always;
+    # Saved-object imports and large searches.
+    client_max_body_size 10m;
+
+    location / {
+        set $kibana_upstream http://kibana:5601;
+        proxy_pass $kibana_upstream;
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_http_version 1.1;
+        proxy_read_timeout 5m;
+    }
+}

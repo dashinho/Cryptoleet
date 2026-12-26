@@ -1,0 +1,11 @@
+{
+  "id": "e5b2c8d1-9f4a-4b3e-8c7d-6a5f4e3d2c55",
+  "title": "Longest Climb",
+  "tags": ["dynamic programming", "binary search"],
+  "estimatedDifficulty": 1900,
+  "difficultyNote": "Longest strictly increasing subsequence; the quadratic DP is too slow, so it needs the patience-sorting O(n log n) method.",
+  "timeLimitMs": 2000,
+  "memoryLimitMb": 256,
+  "samples": ["8\n5 2 8 6 3 6 9 7\n", "5\n4 4 4 4 4\n"],
+  "sizes": { "small": 15, "medium": 2000, "large": 100000 }
+}
